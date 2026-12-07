@@ -81,6 +81,7 @@ mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
 mod stacking_context;
+mod widget;
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
 pub(crate) use paint_timing_handler::{
@@ -158,6 +159,12 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// The device pixel ratio used for this `Document`'s display list.
     device_pixel_ratio: Scale<f32, StyloCSSPixel, StyloDevicePixel>,
 
+    /// The [`fonts::FontContext`] used to look up glyphs for painting native widgets.
+    font_context: &'a fonts::FontContext,
+
+    /// The [`servo_base::id::PainterId`] this display list is built for.
+    painter_id: servo_base::id::PainterId,
+
     /// Handler for all Paint Timings
     paint_timing_handler: &'a mut PaintTimingHandler,
 
@@ -232,6 +239,8 @@ impl DisplayListBuilder<'_> {
         paint_timing_handler: &mut PaintTimingHandler,
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
+        font_context: &fonts::FontContext,
+        painter_id: servo_base::id::PainterId,
     ) -> BuiltDisplayList {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
@@ -271,6 +280,8 @@ impl DisplayListBuilder<'_> {
             clip_map: Default::default(),
             image_resolver,
             device_pixel_ratio,
+            font_context,
+            painter_id,
             paint_timing_handler,
             reflow_statistics,
             largest_contentful_paint_enabled: pref!(largest_contentful_paint_enabled),
@@ -465,20 +476,6 @@ impl DisplayListBuilder<'_> {
         Some(self.add_clip_to_display_list(&Clip {
             id: ClipId(self.clip_map.len()),
             clip_kind: ClipKind::Rect { rect, radii },
-            parent_scroll_node_id: state.spatial_id,
-            parent_clip_id: state.clip_id,
-        }))
-    }
-
-    // TODO: this depends on the fate of clip-path polygon PR.
-    fn maybe_create_path_clip(
-        &mut self,
-        state: &TraversalState,
-        clip_kind: ClipKind,
-    ) -> Option<ClipChainId> {
-        Some(self.add_clip_to_display_list(&Clip {
-            id: ClipId(self.clip_map.len()),
-            clip_kind,
             parent_scroll_node_id: state.spatial_id,
             parent_clip_id: state.clip_id,
         }))
@@ -2688,44 +2685,15 @@ impl<'a> BuilderForBoxFragment<'a> {
                 .wr()
                 .push_rect(&common, dash_rect, rgba(*WIDGET_FIELD_COLOR)); // TODO COLOR
         } else if element_state.intersects(ElementState::CHECKED) {
-            let unit = side / 14.0;
-            let points = [
-                (1.5, 7.5),
-                (3.5, 5.5),
-                (5.5, 7.5),
-                (10.5, 2.5),
-                (12.5, 4.5),
-                (5.5, 11.5),
-            ];
-
-            // Origin snapped to the device pixel rect.
-            let dppx = builder.device_pixel_ratio.0;
-            let polygon_origin = snap_point_to_device_pixel(checkbox_rect.min, dppx).to_vector();
-            let vertices = points
-                .iter()
-                .map(|(x, y)| LayoutPoint::new(x * unit, y * unit) + polygon_origin)
-                .collect();
-            let path_clip_kind = ClipKind::from_polygon_vertices(vertices, wr::FillRule::Nonzero);
-
-            // TODO paint checkmark with clip path
-            // Paint rounded background by using rounded clip rect.
-            let mut common = builder.common_properties(state, checkbox_rect, self.fragment.style());
-            if let Some(clip_chain_id) = builder.maybe_create_path_clip(state, path_clip_kind) {
-                common.clip_chain_id = clip_chain_id;
-            }
-            builder
-                .wr()
-                .push_rect(&common, checkbox_rect, rgba(*WIDGET_FIELD_COLOR)); // TODO COLOR
+            widget::build_checkmark(
+                builder,
+                state,
+                checkbox_rect,
+                self.fragment.style(),
+                rgba(*WIDGET_FIELD_COLOR), // TODO COLOR
+            );
         }
     }
-}
-
-// TODO: ensure that this is equivalent to webrender snapping.
-fn snap_point_to_device_pixel(point: LayoutPoint, dppx: f32) -> LayoutPoint {
-    LayoutPoint::new(
-        (point.x * dppx + 0.5).floor() / dppx,
-        (point.y * dppx + 0.5).floor() / dppx,
-    )
 }
 
 fn rgba(color: AbsoluteColor) -> wr::ColorF {
